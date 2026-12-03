@@ -1,0 +1,5 @@
+//! Core storage and spatial queries for the V voxel simulation.
+
+#![warn(missing_docs)]
+
+pub mod chunk;
