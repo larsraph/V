@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use crate::chunk::{CHUNK_SIZE, Chunk, StaticChunk};
 use crate::voxel::{Table, TableIndex};
 
+mod meshing;
 mod render;
 
 /// An entity's fixed-size palette-indexed voxel data.

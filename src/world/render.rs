@@ -1,10 +1,13 @@
-//! Change-driven Bevy rendering of exposed opaque voxel faces.
+//! Change-driven Bevy rendering of merged opaque voxel surfaces.
 
 use bevy::prelude::*;
 
-use super::VoxelChunk;
-use crate::chunk::{CHUNK_SIZE, Chunk, Face, StaticChunk};
-use crate::voxel::{Table, TableIndex};
+use super::{
+    VoxelChunk,
+    meshing::{Mesher, Quad},
+};
+use crate::chunk::Face;
+use crate::voxel::Table;
 
 /// Shared geometry and per-palette-entry materials, reused across chunk rebuilds.
 #[derive(Resource)]
@@ -34,6 +37,7 @@ pub(super) fn render_changed_chunks(
     mut assets: ResMut<FaceAssets>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     chunks: Query<(Entity, Ref<VoxelChunk>, Option<&RenderedChunk>)>,
+    mut mesher: Local<Mesher>,
 ) {
     if table.is_changed() {
         assets.materials = table
@@ -58,63 +62,42 @@ pub(super) fn render_changed_chunks(
         }
         let geometry = commands
             .spawn((
-                Name::new("Chunk faces"),
+                Name::new("Greedy chunk quads"),
                 Transform::default(),
                 Visibility::default(),
                 ChildOf(entity),
             ))
             .with_children(|parent| {
-                for_each_face(&chunk.0, &table, |position, face, index| {
+                for quad in mesher.mesh(&chunk.0, &table) {
                     parent.spawn((
                         Mesh3d(assets.quad.clone()),
-                        MeshMaterial3d(assets.materials[index.0].clone()),
-                        face_transform(position, face),
+                        MeshMaterial3d(assets.materials[quad.index.0].clone()),
+                        face_transform(&quad),
                     ));
-                });
+                }
             })
             .id();
         commands.entity(entity).insert(RenderedChunk(geometry));
     }
 }
 
-/// Visits exposed faces using coordinate reads, preserving chunk storage independence.
-/// Unknown palette indices and colors with alpha below one are treated as empty.
-fn for_each_face(
-    chunk: &StaticChunk<TableIndex>,
-    table: &Table,
-    mut visit: impl FnMut(UVec3, Face, TableIndex),
-) {
-    let opaque = |index| table.get(index).is_some_and(|color| color.alpha() >= 1.0);
-    for z in 0..CHUNK_SIZE as u32 {
-        for y in 0..CHUNK_SIZE as u32 {
-            for x in 0..CHUNK_SIZE as u32 {
-                let position = UVec3::new(x, y, z);
-                let index = chunk
-                    .get(position)
-                    .expect("iteration stays within chunk bounds");
-                if !opaque(index) {
-                    continue;
-                }
-                for face in Face::ALL {
-                    let neighbor = position.as_ivec3() + face.normal();
-                    let covered = neighbor.cmpge(IVec3::ZERO).all()
-                        && chunk.get(neighbor.as_uvec3()).is_some_and(opaque);
-                    if !covered {
-                        visit(position, face, index);
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Rectangle meshes face local +Z; rotate that normal onto the voxel face.
-fn face_transform(position: UVec3, face: Face) -> Transform {
-    let normal = face.normal().as_vec3();
+/// Centers and scales a unit rectangle on the merged voxel face.
+fn face_transform(quad: &Quad) -> Transform {
+    let mut center = quad.position.as_vec3();
+    let width = quad.width as f32;
+    let height = quad.height as f32;
+    center += match quad.face {
+        Face::PosX => Vec3::new(1.0, height / 2.0, width / 2.0),
+        Face::NegX => Vec3::new(0.0, height / 2.0, width / 2.0),
+        Face::PosY => Vec3::new(width / 2.0, 1.0, height / 2.0),
+        Face::NegY => Vec3::new(width / 2.0, 0.0, height / 2.0),
+        Face::PosZ => Vec3::new(width / 2.0, height / 2.0, 1.0),
+        Face::NegZ => Vec3::new(width / 2.0, height / 2.0, 0.0),
+    };
     Transform {
-        translation: position.as_vec3() + Vec3::splat(0.5) + normal * 0.5,
-        rotation: Quat::from_rotation_arc(Vec3::Z, normal),
-        ..default()
+        translation: center,
+        rotation: Quat::from_rotation_arc(Vec3::Z, quad.face.normal().as_vec3()),
+        scale: Vec3::new(width, height, 1.0),
     }
 }
 
@@ -133,9 +116,58 @@ mod tests {
     }
 
     #[test]
+    fn merged_quad_transforms_cover_the_entire_rectangle() {
+        for face in Face::ALL {
+            let quad = Quad {
+                position: UVec3::new(2, 3, 4),
+                width: 7,
+                height: 3,
+                face,
+                index: TableIndex(1),
+            };
+            let transform = face_transform(&quad);
+            let corners = [
+                Vec3::new(-0.5, -0.5, 0.0),
+                Vec3::new(0.5, -0.5, 0.0),
+                Vec3::new(0.5, 0.5, 0.0),
+                Vec3::new(-0.5, 0.5, 0.0),
+            ]
+            .map(|corner| transform.transform_point(corner));
+            let min = corners
+                .into_iter()
+                .fold(Vec3::splat(f32::INFINITY), Vec3::min);
+            let max = corners
+                .into_iter()
+                .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
+            let (extent, shift) = match face {
+                Face::NegX => (Vec3::new(0.0, 3.0, 7.0), Vec3::ZERO),
+                Face::PosX => (Vec3::new(0.0, 3.0, 7.0), Vec3::X),
+                Face::NegY => (Vec3::new(7.0, 0.0, 3.0), Vec3::ZERO),
+                Face::PosY => (Vec3::new(7.0, 0.0, 3.0), Vec3::Y),
+                Face::NegZ => (Vec3::new(7.0, 3.0, 0.0), Vec3::ZERO),
+                Face::PosZ => (Vec3::new(7.0, 3.0, 0.0), Vec3::Z),
+            };
+            assert!((min - quad.position.as_vec3() - shift).length() < 1e-5);
+            assert!((max - min - extent).length() < 1e-5);
+            assert!(
+                (corners[1] - corners[0])
+                    .cross(corners[2] - corners[0])
+                    .dot(face.normal().as_vec3())
+                    > 0.0
+            );
+        }
+    }
+
+    #[test]
     fn quad_normals_and_centers_match_each_voxel_face() {
         for face in Face::ALL {
-            let transform = face_transform(UVec3::new(2, 3, 4), face);
+            let transform = face_transform(&Quad {
+                position: UVec3::new(2, 3, 4),
+                width: 1,
+                height: 1,
+                face,
+                index: TableIndex(1),
+            });
             let normal = face.normal().as_vec3();
             assert!((transform.rotation * Vec3::Z - normal).length() < 1e-6);
             assert_eq!(
@@ -183,7 +215,7 @@ mod tests {
         assert!(app.world().entities().contains(gameplay_child));
         assert_eq!(
             app.world_mut().query::<&Mesh3d>().iter(app.world()).count(),
-            10
+            6
         );
         assert_eq!(app.world().resource::<Assets<Mesh>>().len(), 1);
 
