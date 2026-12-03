@@ -1,134 +1,124 @@
 # V
 
-A Rust/Bevy starter based on the official [Bevy GitHub CI Template](https://github.com/bevyengine/bevy_github_ci_template).
+A voxel simulation prototype built with Rust and Bevy 0.18, based on the official
+[Bevy starter template](https://github.com/bevyengine/bevy_github_ci_template).
 
-Run the included sprite demo from the project root:
+## Run
 
 ```sh
 cargo run
 ```
 
-The template includes Bevy 0.18, optimized development profiles, a sample asset,
-web scaffolding, and GitHub CI and release workflows. The crate and release
-binary are named `v`.
+The scene contains one 32×32×32 chunk of stepped terrain and colored structures.
+The first-person player uses Bevy's [FreeCamera controller](https://docs.rs/bevy/0.18.1/bevy/camera_controller/free_camera/index.html),
+with free flight and no gravity or collision.
 
-On Linux, install Bevy's native development dependencies first. For Debian/Ubuntu:
+| Input | Action |
+| --- | --- |
+| WASD | Move |
+| Q / E | Descend / ascend |
+| Left Shift | Run |
+| Hold left mouse | Look around |
+| M | Toggle mouse capture |
+| Mouse wheel | Adjust movement speed |
+
+On Debian/Ubuntu, install the native development dependencies first:
 
 ```sh
 sudo apt-get install build-essential pkg-config libx11-dev libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
 ```
 
-Check formatting and code with:
+## Source layout
+
+```text
+src/lib.rs                  Simulation library
+src/main.rs                 Bevy executable configuration
+src/chunk.rs                Shared Chunk trait and bounds error
+src/chunk/coordinates.rs    Axis and Face
+src/chunk/static_chunk.rs   Fixed-size StaticChunk storage
+src/chunk/dynamic_chunk.rs  Runtime-sized DynamicChunk storage
+src/chunk/raycast.rs        Shared DDA traversal and ray hit types
+src/voxel.rs                TableIndex voxels and RGBA Table resource
+src/world.rs                Scene setup, player, and chunk component
+src/world/meshing.rs        Binary greedy meshing
+src/world/render.rs         Change-driven Bevy rendering
+```
+
+Unit tests live inside the module they exercise. Implementation modules, storage
+fields, and rendering helpers remain private. Public types are exposed through
+`v::chunk`, `v::voxel`, and `v::world`.
+
+## Chunk API
+
+Import `Chunk` for the shared coordinate-based interface:
+
+```rust
+use bevy::prelude::UVec3;
+use v::chunk::{Chunk, DynamicChunk, StaticChunk};
+
+let mut fixed = StaticChunk::filled(0_u8);
+fixed.set(UVec3::ONE, 7).unwrap();
+assert_eq!(fixed.get(UVec3::ONE), Some(7));
+assert_eq!(fixed.dims(), UVec3::splat(32));
+
+let mut dynamic = DynamicChunk::filled(UVec3::new(8, 12, 16), 0_u8);
+dynamic.fill(7);
+assert!(dynamic.positions().all(|position| dynamic.contains(position)));
+```
+
+The trait provides `dims`, `contains`, `get`, `set`, `positions`, `fill`, and
+`raycast`. Iteration has no guaranteed order, and callers never address storage
+through flat indices or slices. Reads require `Voxel: Copy`; filling requires
+`Voxel: Clone`. Construction and mutation also support non-copy voxel values.
+
+Constructors remain specific to each storage type:
+
+- `StaticChunk::new` takes `Box<[T; CHUNK_VOLUME]>`; its type guarantees the length.
+- `DynamicChunk::new(dims, buffer)` takes `Vec<T>` and checks its length.
+- Both types have `filled` constructors and implement `Default` for
+  `T: Default + Clone`. The static default fills 32³ voxels; the dynamic default
+  creates an empty, zero-dimensional chunk.
+
+Input buffers use X-fastest order, then Y, then Z. Dimension-product overflow
+panics. Buffer-length mismatches return `ChunkBufferError`, and invalid writes
+return `OutOfBounds`; both errors derive `thiserror::Error`.
+
+Raycasting accepts a local `DVec3` origin, a unit `Dir3` direction, an inclusive
+`f64` distance limit, and a predicate returning true to continue. Hits include
+the ultimate and optional penultimate cell coordinates and values, distance, and
+an optional entry face. Rays leaving the chunk return `None`.
+
+## Palette and rendering
+
+`TableIndex` selects a color and alpha in the shared `Table` resource. Mutating a
+`VoxelChunk` component through Bevy change detection rebuilds its geometry;
+replacing the table also rebuilds geometry and materials. Translucent and unknown
+entries currently behave as empty space.
+
+The binary greedy mesher is ported from
+[`voxel_water/src/render/mesher.rs`](https://github.com/larsraph/voxel_water/blob/f47ff145a7b21456052930823c293ab0010a910c/src/render/mesher.rs).
+It merges exposed, coplanar faces with the same palette index into rectangles.
+A solid chunk produces six rectangles instead of 6,144 unit faces. Scratch
+buffers are reused, and changed chunks are rebuilt in full. The renderer shares
+one unit quad mesh and scales it for each rectangle, reusing palette materials.
+
+## Validation and releases
 
 ```sh
 cargo fmt --all -- --check
-cargo check --locked
+cargo check --locked --all-targets
+cargo test --locked --lib
+cargo clippy --locked --all-targets -- -D warnings
+RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --lib
 ```
 
-The original template documentation follows.
+[CI](.github/workflows/ci.yaml) runs tests, Clippy, and formatting checks on pushes
+and pull requests to `main`. The [release workflow](.github/workflows/release.yaml)
+builds Linux, Windows, macOS, and web archives when a tag is pushed. Web packaging
+uses the files in `wasm/`; optional itch.io publishing is configured in that workflow.
 
----
+## License and credits
 
-# Bevy GitHub CI Template
-
-This repo show how to set up CI on a GitHub project for Bevy.
-
-It creates two workflows:
-
-* [CI](#CI)
-* [Release](#Release)
-
-## CI
-
-Definition: [.github/workflows/ci.yaml](./.github/workflows/ci.yaml)
-
-This workflow runs on every commit to `main` branch, and on every PR targeting the `main` branch.
-
-It will use rust stable on linux, with cache between different executions, those commands:
-
-* `cargo test`
-* `cargo clippy -- -D warnings`
-* `cargo fmt --all -- --check`
-
-If you are using anything OS specific or rust nightly, you should update the file [ci.yaml](./.github/workflows/ci.yaml) to use those.
-
-## Release
-
-Definition: [.github/workflows/release.yaml](./.github/workflows/release.yaml)
-
-This workflow runs on every tag.
-
-It will build:
-* For Linux and Windows, a .zip archive containing the executable and the `assets`.
-* For macOS, a dmg image with a .app containing the `assets`.
-* For wasm, a .zip archive with the wasm binary, the js bindings, an html file loading it, and the `assets`.
-
-If you don't want to target some of those platforms, you can remove the corresponding job from the file [release.yaml](./.github/workflows/release.yaml).
-
-If you don't want to attach the builds to the GitHub release, set `env.add_binaries_to_github_release` to `false`.
-
-If you are using Git LFS, set `env.use_git_lfs` to `true` so your assets are properly checked out.
-
-> [!Warning]
-> GitHub's LFS storage has a quota. Please take a look at GitHub's documentation [here](https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-storage-and-bandwidth-usage) to understand the quota and costs before enabling this option.
-
-### Git Tag from GitHub UI
-
-You can follow [Managing releases in a repository](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
-
-### Git Tag from the CLI
-
-Execute the following commands: 
-
-```sh
-git tag -a "my-game-1.0" -m "First official release"
-git push --tags
-```
-
-### Result
-
-A new release will be available in GitHub, with the archives per platform available as downloadable assets.
-
-The `git` commands above produced this release: [my-game-1.0](
-https://github.com/bevyengine/bevy_github_ci_template/releases/tag/my-game-1.0).
-
-## Using the workflows in your own project
-
-If you would like to use the GitHub workflows included here for your own project, there are a few things you might have to adapt:
-
-1. The release workflow relies on the `index.html` file under `/wasm` for web builds
-2. Make sure that the env variable `binary` ([release.yaml](.github/workflows/release.yaml#L10)) matches the name of your binary
-3. Adapt the used toolchain if you are using nightly
-4. In your GitHub repo's settings, under `Actions -> General` make sure "Read and Write permissions" is selected under "Workflow permissions" near the bottom. This fixes the error `Error: Resource not accessible by integration`.
-
-
-### Publish on itch.io
-
-The release flow can be configured to push the releases to itch.io:
-
-1. Create an API key in https://itch.io/user/settings/api-keys
-2. Go to the repository's Settings tab in GitHub, click on Secrets->Actions in the sidebar,and add a repository secret named `BUTLER_CREDENTIALS` set to the API key.
-3. Uncomment `env.itch_target` in `release.yaml` and set it to the itch.io username and the name of the game on itch.io, separated by a slash (`/`)
-
-Once that is done, any tag pushed to GitHub will trigger an itch.io release and use the tag as the [user version](https://itch.io/docs/butler/pushing.html#specifying-your-own-version-number).
-
-## License
-
-Licensed under either of
-
-* Apache License, Version 2.0
-   ([LICENSE-APACHE-2.0](LICENSE-Apache-2.0) or <http://www.apache.org/licenses/LICENSE-2.0>)
-* MIT License
-   ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
-* CC0-1.0 License
-   ([LICENSE-CC0-1.0](LICENSE-CC0-1.0) or <https://creativecommons.org/publicdomain/zero/1.0/legalcode>)
-
-at your option.
-
-The Ducky sprite is CC-0 licensed by [Caz Creates Games](https://caz-creates-games.itch.io/ducky-2).
-
-## Contribution
-
-Unless you explicitly state otherwise, any contribution intentionally submitted
-for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
-triple licensed as above, without any additional terms or conditions.
+The project retains the starter template's MIT, Apache-2.0, and CC0-1.0 license
+options; see the `LICENSE-*` files. The included template duck sprite is CC0 by
+[Caz Creates Games](https://caz-creates-games.itch.io/ducky-2).
