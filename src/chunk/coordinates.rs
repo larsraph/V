@@ -66,4 +66,16 @@ impl Face {
             Self::PosZ => IVec3::Z,
         }
     }
+
+    /// Selects the entry face, whose outward normal opposes movement.
+    pub(super) const fn entering(axis: Axis, positive_direction: bool) -> Self {
+        match (axis, positive_direction) {
+            (Axis::X, true) => Self::NegX,
+            (Axis::X, false) => Self::PosX,
+            (Axis::Y, true) => Self::NegY,
+            (Axis::Y, false) => Self::PosY,
+            (Axis::Z, true) => Self::NegZ,
+            (Axis::Z, false) => Self::PosZ,
+        }
+    }
 }

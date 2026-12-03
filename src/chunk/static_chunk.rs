@@ -85,10 +85,11 @@ impl<T> Chunk for StaticChunk<T> {
 
 #[cfg(test)]
 mod tests {
-    use bevy::prelude::UVec3;
+    use bevy::math::DVec3;
+    use bevy::prelude::{Dir3, UVec3};
 
     use super::{CHUNK_VOLUME, OutOfBounds, StaticChunk};
-    use crate::chunk::Chunk;
+    use crate::chunk::{Chunk, Face};
 
     fn empty() -> StaticChunk<u8> {
         StaticChunk::default()
@@ -124,6 +125,21 @@ mod tests {
 
         let chunk = StaticChunk::<Voxel>::default();
         assert!(chunk.voxels.iter().all(|value| *value == Voxel(7)));
+    }
+
+    #[test]
+    fn raycast_uses_fixed_bounds_and_voxel_reads() {
+        let mut chunk = empty();
+        let cell = UVec3::new(31, 1, 1);
+        chunk.set(cell, 7).unwrap();
+        let hit = chunk
+            .raycast(DVec3::new(34.0, 1.5, 1.5), Dir3::NEG_X, 2.0, |v| v == 0)
+            .unwrap();
+        assert_eq!(hit.ultimate.position, cell);
+        assert_eq!(hit.ultimate.value, 7);
+        assert_eq!(hit.penultimate, None);
+        assert_eq!(hit.distance, 2.0);
+        assert_eq!(hit.face, Some(Face::PosX));
     }
 
     #[test]

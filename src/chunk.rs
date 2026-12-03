@@ -3,14 +3,17 @@
 //! Fixed and runtime-sized storage are implemented in private child modules.
 //! Public types are re-exported here so callers do not depend on file layout.
 
-use bevy::prelude::UVec3;
+use bevy::math::DVec3;
+use bevy::prelude::{Dir3, UVec3};
 
 mod coordinates;
 mod dynamic_chunk;
+mod raycast;
 mod static_chunk;
 
 pub use coordinates::{Axis, Face};
 pub use dynamic_chunk::{ChunkBufferError, DynamicChunk};
+pub use raycast::{CellVisit, RayHit};
 pub use static_chunk::{CHUNK_SIZE, CHUNK_VOLUME, StaticChunk};
 
 /// A position lies outside the chunk's local bounds.
@@ -62,6 +65,32 @@ pub trait Chunk {
                 .expect("chunk coordinates are in bounds");
         }
     }
+
+    /// Walks cells in local space while `can_pass` returns true, returning the
+    /// first cell for which it returns false. Voxels occupy unit cubes.
+    ///
+    /// The direction is already unit length. Origins outside the chunk are
+    /// clipped to its bounds; distances still measure from the original origin.
+    /// The distance limit is inclusive and may be positive infinity.
+    ///
+    /// At a grid boundary the starting cell is selected in the direction of
+    /// travel. Simultaneous boundary crossings advance all tied axes, skipping
+    /// cells touched only along an edge or corner. No exit position is returned.
+    ///
+    /// Returns `None` on chunk exit, distance exhaustion, a missed chunk, or
+    /// invalid input (nonfinite origin, negative or NaN distance limit).
+    fn raycast(
+        &self,
+        origin: DVec3,
+        direction: Dir3,
+        max_distance: f64,
+        can_pass: impl FnMut(Self::Voxel) -> bool,
+    ) -> Option<RayHit<Self::Voxel>>
+    where
+        Self::Voxel: Copy,
+    {
+        raycast::raycast(self, origin, direction, max_distance, can_pass)
+    }
 }
 
 /// Empty volumes iterate in constant time, including shapes with a huge axis.
@@ -98,6 +127,16 @@ mod tests {
             assert!(chunk.contains(position));
             assert_eq!(chunk.get(position), Some(7));
         }
+
+        chunk.set(UVec3::ZERO, 0).unwrap();
+        let hit = chunk
+            .raycast(DVec3::splat(0.5), Dir3::X, 2.0, |value| value == 0)
+            .unwrap();
+        assert_eq!(hit.ultimate.position, UVec3::X);
+        assert_eq!(hit.ultimate.value, 7);
+        assert_eq!(hit.penultimate.unwrap().position, UVec3::ZERO);
+        assert_eq!(hit.distance, 0.5);
+        assert_eq!(hit.face, Some(Face::NegX));
     }
 
     #[test]
