@@ -6,9 +6,11 @@
 use bevy::prelude::UVec3;
 
 mod coordinates;
+mod dynamic_chunk;
 mod static_chunk;
 
 pub use coordinates::{Axis, Face};
+pub use dynamic_chunk::{ChunkBufferError, DynamicChunk};
 pub use static_chunk::{CHUNK_SIZE, CHUNK_VOLUME, StaticChunk};
 
 /// A position lies outside the chunk's local bounds.
@@ -99,7 +101,22 @@ mod tests {
     }
 
     #[test]
-    fn shared_api_operates_on_static_storage() {
+    fn shared_api_operates_on_static_and_dynamic_storage() {
         exercise_chunk(&mut StaticChunk::default());
+        exercise_chunk(&mut DynamicChunk::filled(UVec3::new(2, 3, 4), 0));
+    }
+
+    #[test]
+    fn zero_dimensional_chunks_have_no_coordinates_or_mutations() {
+        for axis in Axis::ALL {
+            let mut dims = UVec3::splat(u32::MAX);
+            dims[axis.index()] = 0;
+            let mut chunk = DynamicChunk::filled(dims, 0_u8);
+            assert_eq!(chunk.positions().next(), None);
+            assert!(!chunk.contains(UVec3::ZERO));
+            chunk.fill(7);
+            assert_eq!(chunk.dims(), dims);
+            assert_eq!(chunk.get(UVec3::ZERO), None);
+        }
     }
 }
