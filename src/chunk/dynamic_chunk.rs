@@ -8,6 +8,7 @@ use super::{Chunk, OutOfBounds};
 ///
 /// The backing vector's length is exactly `dims.x * dims.y * dims.z`.
 /// A zero dimension produces an empty chunk.
+#[derive(Clone, Default)]
 pub struct DynamicChunk<T> {
     dims: UVec3,
     voxels: Vec<T>,
@@ -78,18 +79,14 @@ impl<T> DynamicChunk<T> {
             return None;
         }
 
-        Some(
-            position.x as usize
-                + self.dims.x as usize
-                    * (position.y as usize + self.dims.y as usize * position.z as usize),
-        )
+        Some(self.linear_index(position))
     }
-}
 
-impl<T: Default + Clone> Default for DynamicChunk<T> {
-    /// Creates an empty chunk with zero dimensions through [`Self::filled`].
-    fn default() -> Self {
-        Self::filled(UVec3::ZERO, T::default())
+    // Construction checks the volume, so an in-bounds position cannot overflow.
+    fn linear_index(&self, position: UVec3) -> usize {
+        position.x as usize
+            + self.dims.x as usize
+                * (position.y as usize + self.dims.y as usize * position.z as usize)
     }
 }
 
@@ -106,6 +103,17 @@ impl<T> Chunk for DynamicChunk<T> {
         T: Copy,
     {
         self.index(position).map(|index| self.voxels[index])
+    }
+
+    #[inline]
+    unsafe fn get_unchecked(&self, position: UVec3) -> T
+    where
+        T: Copy,
+    {
+        let index = self.linear_index(position);
+        // SAFETY: the caller guarantees the coordinates are in bounds, and
+        // construction ensures the vector length matches the dimension product.
+        unsafe { *self.voxels.get_unchecked(index) }
     }
 
     /// Replaces a voxel, leaving the chunk unchanged if the position is out of bounds.
@@ -207,7 +215,11 @@ mod tests {
         for z in 0..dims.z {
             for y in 0..dims.y {
                 for x in 0..dims.x {
-                    assert_eq!(chunk.get(UVec3::new(x, y, z)), Some(x + 10 * y + 100 * z));
+                    let position = UVec3::new(x, y, z);
+                    let expected = x + 10 * y + 100 * z;
+                    assert_eq!(chunk.get(position), Some(expected));
+                    // SAFETY: each loop stays strictly below its axis dimension.
+                    assert_eq!(unsafe { chunk.get_unchecked(position) }, expected);
                 }
             }
         }

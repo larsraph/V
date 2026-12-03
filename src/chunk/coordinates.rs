@@ -78,4 +78,9 @@ impl Face {
             (Axis::Z, false) => Self::PosZ,
         }
     }
+
+    /// Selects the exit face, whose outward normal follows movement.
+    pub(super) const fn exiting(axis: Axis, positive_direction: bool) -> Self {
+        Self::entering(axis, !positive_direction)
+    }
 }

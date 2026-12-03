@@ -43,10 +43,12 @@ impl<T> StaticChunk<T> {
             return None;
         }
 
-        Some(
-            position.x as usize
-                + CHUNK_SIZE * (position.y as usize + CHUNK_SIZE * position.z as usize),
-        )
+        Some(Self::linear_index(position))
+    }
+
+    // Callers establish coordinate bounds before using this storage calculation.
+    fn linear_index(position: UVec3) -> usize {
+        position.x as usize + CHUNK_SIZE * (position.y as usize + CHUNK_SIZE * position.z as usize)
     }
 }
 
@@ -72,6 +74,17 @@ impl<T> Chunk for StaticChunk<T> {
         Self::index(position).map(|index| self.voxels[index])
     }
 
+    #[inline]
+    unsafe fn get_unchecked(&self, position: UVec3) -> T
+    where
+        T: Copy,
+    {
+        let index = Self::linear_index(position);
+        // SAFETY: the caller guarantees all coordinates are below CHUNK_SIZE;
+        // the boxed array contains exactly CHUNK_VOLUME elements.
+        unsafe { *self.voxels.get_unchecked(index) }
+    }
+
     /// Replaces a voxel, leaving the chunk unchanged if the position is out of bounds.
     ///
     /// # Errors
@@ -85,11 +98,10 @@ impl<T> Chunk for StaticChunk<T> {
 
 #[cfg(test)]
 mod tests {
-    use bevy::math::DVec3;
-    use bevy::prelude::{Dir3, UVec3};
+    use bevy::prelude::{Dir3, UVec3, Vec3};
 
     use super::{CHUNK_VOLUME, OutOfBounds, StaticChunk};
-    use crate::chunk::{Chunk, Face};
+    use crate::chunk::{CellArrival, CellVisit, Chunk, Face, RaycastOutcome, StopReason};
 
     fn empty() -> StaticChunk<u8> {
         StaticChunk::default()
@@ -99,10 +111,20 @@ mod tests {
     fn new_accepts_a_fixed_length_buffer_in_coordinate_order() {
         let mut voxels = vec![0_u8; CHUNK_VOLUME].into_boxed_slice();
         voxels[1] = 4;
+        voxels[super::CHUNK_SIZE] = 5;
+        voxels[super::CHUNK_SIZE * super::CHUNK_SIZE] = 6;
         voxels[CHUNK_VOLUME - 1] = 9;
         let chunk = StaticChunk::new(voxels.try_into().unwrap());
-        assert_eq!(chunk.get(UVec3::X), Some(4));
-        assert_eq!(chunk.get(UVec3::splat(31)), Some(9));
+        for (position, expected) in [
+            (UVec3::X, 4),
+            (UVec3::Y, 5),
+            (UVec3::Z, 6),
+            (UVec3::splat(31), 9),
+        ] {
+            assert_eq!(chunk.get(position), Some(expected));
+            // SAFETY: these coordinates are all inside the fixed 32-cube.
+            assert_eq!(unsafe { chunk.get_unchecked(position) }, expected);
+        }
     }
 
     #[test]
@@ -132,14 +154,26 @@ mod tests {
         let mut chunk = empty();
         let cell = UVec3::new(31, 1, 1);
         chunk.set(cell, 7).unwrap();
-        let hit = chunk
-            .raycast(DVec3::new(34.0, 1.5, 1.5), Dir3::NEG_X, 2.0, |v| v == 0)
-            .unwrap();
-        assert_eq!(hit.ultimate.position, cell);
-        assert_eq!(hit.ultimate.value, 7);
-        assert_eq!(hit.penultimate, None);
-        assert_eq!(hit.distance, 2.0);
-        assert_eq!(hit.face, Some(Face::PosX));
+        let result = chunk.raycast(Vec3::new(30.5, 1.5, 1.5), Dir3::X, 2.0, |v| v == 0);
+        assert_eq!(result.distance, 0.5);
+        assert_eq!(
+            result.outcome,
+            RaycastOutcome::Stopped {
+                reason: StopReason::Predicate,
+                cell: CellVisit {
+                    position: cell,
+                    value: 7
+                },
+                arrival: Some(CellArrival {
+                    previous: CellVisit {
+                        position: UVec3::new(30, 1, 1),
+                        value: 0
+                    },
+                    entry_face: Face::NegX,
+                    entry_distance: 0.5,
+                }),
+            }
+        );
     }
 
     #[test]

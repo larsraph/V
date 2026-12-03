@@ -3,8 +3,7 @@
 //! Fixed and runtime-sized storage are implemented in private child modules.
 //! Public types are re-exported here so callers do not depend on file layout.
 
-use bevy::math::DVec3;
-use bevy::prelude::{Dir3, UVec3};
+use bevy::prelude::{Dir3, UVec3, Vec3};
 
 mod coordinates;
 mod dynamic_chunk;
@@ -13,7 +12,7 @@ mod static_chunk;
 
 pub use coordinates::{Axis, Face};
 pub use dynamic_chunk::{ChunkBufferError, DynamicChunk};
-pub use raycast::{CellVisit, RayHit};
+pub use raycast::{CellArrival, CellVisit, RaycastOutcome, RaycastResult, StopReason};
 pub use static_chunk::{CHUNK_SIZE, CHUNK_VOLUME, StaticChunk};
 
 /// A position lies outside the chunk's local bounds.
@@ -23,8 +22,8 @@ pub struct OutOfBounds;
 
 /// A mutable voxel volume addressed exclusively by local coordinates.
 ///
-/// Every coordinate below `dims()` must support `get` and `set`. Bounds and
-/// storage remain stable during a query; iteration order is not guaranteed.
+/// Every coordinate below `dims()` must support `get`, `get_unchecked`, and `set`.
+/// Bounds and storage remain stable during a query; iteration order is not guaranteed.
 /// Values are read by copy, allowing compressed or procedural representations.
 /// Import this trait to use the shared API on either chunk implementation.
 pub trait Chunk {
@@ -41,6 +40,16 @@ pub trait Chunk {
 
     /// Copies a voxel value, returning `None` outside the local bounds.
     fn get(&self, position: UVec3) -> Option<Self::Voxel>
+    where
+        Self::Voxel: Copy;
+
+    /// Copies a voxel value without checking the position's bounds.
+    ///
+    /// # Safety
+    /// Every coordinate must be strictly below the corresponding `dims()` value.
+    /// Implementations must preserve the validity of these coordinates during
+    /// shared access, including calls to a raycast's continuation predicate.
+    unsafe fn get_unchecked(&self, position: UVec3) -> Self::Voxel
     where
         Self::Voxel: Copy;
 
@@ -66,26 +75,32 @@ pub trait Chunk {
         }
     }
 
-    /// Walks cells in local space while `can_pass` returns true, returning the
-    /// first cell for which it returns false. Voxels occupy unit cubes.
+    /// Walks local unit voxels from an in-bounds origin while `can_pass` is true.
     ///
-    /// The direction is already unit length. Origins outside the chunk are
-    /// clipped to its bounds; distances still measure from the original origin.
-    /// The distance limit is inclusive and may be positive infinity.
+    /// The direction is already unit length. Distances measure from the supplied
+    /// origin; the inclusive distance limit may be positive infinity. The result
+    /// distinguishes predicate stops, distance stops, and volume exits.
     ///
     /// At a grid boundary the starting cell is selected in the direction of
     /// travel. Simultaneous boundary crossings advance all tied axes, skipping
-    /// cells touched only along an edge or corner. No exit position is returned.
+    /// cells touched only along an edge or corner. Face ties use X, Y, Z order;
+    /// exit faces select the first tied axis that actually leaves the volume.
     ///
-    /// Returns `None` on chunk exit, distance exhaustion, a missed chunk, or
-    /// invalid input (nonfinite origin, negative or NaN distance limit).
+    /// The predicate is tested at an internal boundary exactly at the distance
+    /// limit. At a volume boundary, a distance stop wins an exact tie with exit.
+    /// A ray pointing outward from a lower boundary visits that boundary cell
+    /// and can exit at distance zero.
+    ///
+    /// # Panics
+    /// Panics unless the origin is finite and `0 <= origin < dims()` on every
+    /// axis, including for empty volumes. Also panics for negative or NaN limits.
     fn raycast(
         &self,
-        origin: DVec3,
+        origin: Vec3,
         direction: Dir3,
-        max_distance: f64,
+        max_distance: f32,
         can_pass: impl FnMut(Self::Voxel) -> bool,
-    ) -> Option<RayHit<Self::Voxel>>
+    ) -> RaycastResult<Self::Voxel>
     where
         Self::Voxel: Copy,
     {
@@ -126,17 +141,31 @@ mod tests {
         for position in coordinates {
             assert!(chunk.contains(position));
             assert_eq!(chunk.get(position), Some(7));
+            // SAFETY: contains() above establishes that this position is in bounds.
+            assert_eq!(unsafe { chunk.get_unchecked(position) }, 7);
         }
 
         chunk.set(UVec3::ZERO, 0).unwrap();
-        let hit = chunk
-            .raycast(DVec3::splat(0.5), Dir3::X, 2.0, |value| value == 0)
-            .unwrap();
-        assert_eq!(hit.ultimate.position, UVec3::X);
-        assert_eq!(hit.ultimate.value, 7);
-        assert_eq!(hit.penultimate.unwrap().position, UVec3::ZERO);
-        assert_eq!(hit.distance, 0.5);
-        assert_eq!(hit.face, Some(Face::NegX));
+        let result = chunk.raycast(Vec3::splat(0.5), Dir3::X, 2.0, |value| value == 0);
+        assert_eq!(result.distance, 0.5);
+        assert_eq!(
+            result.outcome,
+            RaycastOutcome::Stopped {
+                reason: StopReason::Predicate,
+                cell: CellVisit {
+                    position: UVec3::X,
+                    value: 7
+                },
+                arrival: Some(CellArrival {
+                    previous: CellVisit {
+                        position: UVec3::ZERO,
+                        value: 0
+                    },
+                    entry_face: Face::NegX,
+                    entry_distance: 0.5,
+                }),
+            }
+        );
     }
 
     #[test]

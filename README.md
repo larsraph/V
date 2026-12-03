@@ -33,6 +33,7 @@ sudo apt-get install build-essential pkg-config libx11-dev libasound2-dev libude
 ```text
 src/lib.rs                  Simulation library
 src/main.rs                 Bevy executable configuration
+src/cached_map.rs           Hash table with a cached entry for repeated reads/writes
 src/chunk.rs                Shared Chunk trait and bounds error
 src/chunk/coordinates.rs    Axis and Face
 src/chunk/static_chunk.rs   Fixed-size StaticChunk storage
@@ -46,7 +47,7 @@ src/world/render.rs         Change-driven Bevy rendering
 
 Unit tests live inside the module they exercise. Implementation modules, storage
 fields, and rendering helpers remain private. Public types are exposed through
-`v::chunk`, `v::voxel`, and `v::world`.
+`v::cached_map`, `v::chunk`, `v::voxel`, and `v::world`.
 
 ## Chunk API
 
@@ -67,26 +68,42 @@ assert!(dynamic.positions().all(|position| dynamic.contains(position)));
 ```
 
 The trait provides `dims`, `contains`, `get`, `set`, `positions`, `fill`, and
-`raycast`. Iteration has no guaranteed order, and callers never address storage
-through flat indices or slices. Reads require `Voxel: Copy`; filling requires
-`Voxel: Clone`. Construction and mutation also support non-copy voxel values.
+`raycast`, plus unsafe `get_unchecked` for positions already known to be in bounds.
+Raycasting validates its origin, uses the accessor for in-bounds reads, and returns
+before stepping outside the volume. Iteration has no guaranteed order, and callers
+never address storage through flat indices or slices. Raycasting requires
+`Voxel: Copy`, and filling requires `Voxel: Clone`.
+Buffer constructors remain generic; `filled` clones its initial value.
 
 Constructors remain specific to each storage type:
 
 - `StaticChunk::new` takes `Box<[T; CHUNK_VOLUME]>`; its type guarantees the length.
 - `DynamicChunk::new(dims, buffer)` takes `Vec<T>` and checks its length.
-- Both types have `filled` constructors and implement `Default` for
-  `T: Default + Clone`. The static default fills 32³ voxels; the dynamic default
-  creates an empty, zero-dimensional chunk.
+- Both types have `filled` constructors. The static default fills 32³ voxels;
+  the dynamic default creates an empty, zero-dimensional chunk.
 
 Input buffers use X-fastest order, then Y, then Z. Dimension-product overflow
 panics. Buffer-length mismatches return `ChunkBufferError`, and invalid writes
 return `OutOfBounds`; both errors derive `thiserror::Error`.
 
-Raycasting accepts a local `DVec3` origin, a unit `Dir3` direction, an inclusive
-`f64` distance limit, and a predicate returning true to continue. Hits include
-the ultimate and optional penultimate cell coordinates and values, distance, and
-an optional entry face. Rays leaving the chunk return `None`.
+Raycasting accepts a local `Vec3` origin, a unit `Dir3` direction, an inclusive
+`f32` distance limit, and a predicate returning true to continue. The origin must
+be finite and inside the half-open bounds `0 <= origin < dims`; invalid origins
+(including every origin in an empty chunk) panic. Negative and NaN distance
+limits also panic.
+
+Every valid call returns a `RaycastResult` with a stopping distance and an
+outcome. `Stopped` distinguishes predicate and distance-limit termination, with
+the current cell and an optional `CellArrival`: `None` in the starting cell, or
+`Some` containing the previous cell, entry face, and entry distance after a step.
+`Exited` contains the last in-bounds cell and the exit face.
+`origin + direction * distance` recovers the
+stopping point. The predicate is tested at an internal boundary exactly at the
+distance limit; a distance stop takes precedence over an exit at the same limit.
+
+Boundary distances are computed together with internal `Vec3A` SIMD arithmetic.
+The public API retains `Vec3`/`Dir3`, while cell coordinates remain integers.
+Convert world-space positions to chunk-local coordinates before calling raycast.
 
 ## Palette and rendering
 
