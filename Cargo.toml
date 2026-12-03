@@ -17,6 +17,7 @@ opt-level = 3
 
 [dependencies]
 bevy = { version = "0.18", features = ["free_camera"] }
+hashbrown = { version = "0.16", default-features = false, features = ["inline-more"] }
 thiserror = "2"
 
 # Bevy systems commonly need many parameters and complex query types.
